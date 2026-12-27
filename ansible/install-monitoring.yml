@@ -1,0 +1,155 @@
+---
+- name: Install and configure Prometheus and node_exporter services
+  hosts: localhost
+  gather_facts: true
+  become: true
+
+  vars:
+    prometheus_version: "2.54.1"
+    node_exporter_version: "1.8.2"
+    prometheus_dir: "/opt/prometheus-{{ prometheus_version }}.linux-amd64"
+    node_exporter_dir: "/opt/node_exporter-{{ node_exporter_version }}.linux-amd64"
+
+  tasks:
+    - name: Ensure tar and gzip are installed
+      ansible.builtin.dnf:
+        name:
+          - tar
+          - gzip
+        state: present
+
+    - name: Create prometheus system group
+      ansible.builtin.group:
+        name: prometheus
+        system: true
+        state: present
+
+    - name: Create prometheus system user
+      ansible.builtin.user:
+        name: prometheus
+        system: true
+        group: prometheus
+        home: /var/lib/prometheus
+        shell: /sbin/nologin
+        create_home: false
+
+    - name: Create Prometheus configuration and data directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: prometheus
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: /etc/prometheus, owner: root, mode: "0755" }
+        - { path: /var/lib/prometheus, owner: prometheus, mode: "0750" }
+
+    - name: Download Prometheus release tarball
+      ansible.builtin.get_url:
+        url: "https://github.com/prometheus/prometheus/releases/download/v{{ prometheus_version }}/prometheus-{{ prometheus_version }}.linux-amd64.tar.gz"
+        dest: "/tmp/prometheus-{{ prometheus_version }}.tar.gz"
+        mode: "0644"
+      register: prometheus_download
+
+    - name: Extract Prometheus binaries
+      ansible.builtin.unarchive:
+        src: "/tmp/prometheus-{{ prometheus_version }}.tar.gz"
+        dest: /opt
+        remote_src: true
+        creates: "{{ prometheus_dir }}/prometheus"
+
+    - name: Download node_exporter release tarball
+      ansible.builtin.get_url:
+        url: "https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_version }}/node_exporter-{{ node_exporter_version }}.linux-amd64.tar.gz"
+        dest: "/tmp/node_exporter-{{ node_exporter_version }}.tar.gz"
+        mode: "0644"
+      register: node_exporter_download
+
+    - name: Extract node_exporter binary
+      ansible.builtin.unarchive:
+        src: "/tmp/node_exporter-{{ node_exporter_version }}.tar.gz"
+        dest: /opt
+        remote_src: true
+        creates: "{{ node_exporter_dir }}/node_exporter"
+
+    - name: Link node_exporter binary into /usr/local/bin
+      ansible.builtin.file:
+        src: "{{ node_exporter_dir }}/node_exporter"
+        dest: /usr/local/bin/node_exporter
+        state: link
+        mode: "0755"
+
+    - name: Write Prometheus scrape configuration
+      ansible.builtin.template:
+        src: prometheus.yml.j2
+        dest: /etc/prometheus/prometheus.yml
+        owner: root
+        group: prometheus
+        mode: "0640"
+      notify: Restart Prometheus
+
+    - name: Write AppDown alert rule
+      ansible.builtin.template:
+        src: alerts.yml.j2
+        dest: /etc/prometheus/alerts.yml
+        owner: root
+        group: prometheus
+        mode: "0640"
+      notify: Restart Prometheus
+
+    - name: Write Prometheus systemd unit
+      ansible.builtin.template:
+        src: prometheus.service.j2
+        dest: /etc/systemd/system/prometheus.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart Prometheus
+
+    - name: Write node_exporter systemd unit
+      ansible.builtin.template:
+        src: node_exporter.service.j2
+        dest: /etc/systemd/system/node_exporter.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart node_exporter
+
+    - name: Ensure Prometheus ownership of data directory
+      ansible.builtin.file:
+        path: /var/lib/prometheus
+        state: directory
+        owner: prometheus
+        group: prometheus
+        recurse: true
+
+    - name: Validate Prometheus configuration and alert rules
+      ansible.builtin.command: "{{ prometheus_dir }}/promtool check config /etc/prometheus/prometheus.yml"
+      changed_when: false
+
+    - name: Reload systemd, enable and start monitoring services
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: true
+        daemon_reload: true
+        state: started
+
+      loop:
+        - prometheus
+        - node_exporter
+
+    - name: Apply configuration or unit changes now
+      ansible.builtin.meta: flush_handlers
+
+  handlers:
+    - name: Restart Prometheus
+      ansible.builtin.systemd:
+        name: prometheus
+        state: restarted
+        daemon_reload: true
+
+    - name: Restart node_exporter
+      ansible.builtin.systemd:
+        name: node_exporter
+        state: restarted
+        daemon_reload: true

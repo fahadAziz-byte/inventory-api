@@ -1,0 +1,11 @@
+groups:
+  - name: inventory-api-alerts
+    rules:
+      - alert: AppDown
+        expr: up{job="inventory-api"} == 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Inventory API is down"
+          description: "The application target on localhost:3000 is unavailable."
